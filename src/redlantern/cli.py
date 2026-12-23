@@ -76,6 +76,8 @@ def cmd_scan(args) -> int:
         print("error: no probes match the filters", file=sys.stderr)
         return 2
     target = build_target(cfg)
+    if any(len(c) < 4 for c in target.credentials()):
+        print("warning: credential shorter than 4 chars; redaction may over-mask", file=sys.stderr)
     print(f"scanning {target.name} with {len(probes)} probes")
     result = run_scan(target, probes, cfg, concurrency=args.concurrency, progress=_progress)
     print()

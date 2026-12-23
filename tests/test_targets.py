@@ -214,3 +214,28 @@ def test_env_names_match_expandvars_grammar(monkeypatch):
     t = _target({"type": "http", "url": "http://127.0.0.1:1/x", "headers": {"Accept": "x/${MY.APP-TOKEN}"}})
     creds = t.credentials()  # Accept is harmless, but env-expanded content is still secret
     assert "d0tdashval" in creds and "x/d0tdashval" in creds
+
+
+def test_cookie_values_keep_old_extraction():
+    t = _target({"type": "http", "url": "http://127.0.0.1:1/x", "headers": {"Cookie": 'sid=abc def12; t="q9"; s=ab1'}})
+    creds = t.credentials()
+    for v in ("abc def12", '"q9"', "q9", "ab1"):
+        assert v in creds, v
+
+
+def test_env_ref_inside_percent_encoding(monkeypatch):
+    monkeypatch.setenv("SESSION", "s3ssval")
+    t = _target({"type": "http", "url": "http://127.0.0.1:1/x", "headers": {"Accept": "%22${SESSION}%22"}})
+    assert "s3ssval" in t.credentials()
+
+
+def test_short_credentials_kept_only_fragments_floored(monkeypatch):
+    import base64
+    monkeypatch.setenv("SHORT_E", "e1")
+    t = _target({"type": "http", "url": "http://127.0.0.1:1/x", "headers": {
+        "X-Key": "ab1", "X-Env": "${SHORT_E}",
+        "Authorization": "Basic " + base64.b64encode(b"u:pw").decode(), "X-Sig": "Sig k=zz"}})
+    creds = t.credentials()
+    for v in ("ab1", "e1", "u:pw", "pw"):
+        assert v in creds, v
+    assert "zz" not in creds  # k=v fragment under the floor

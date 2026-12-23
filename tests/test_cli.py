@@ -75,3 +75,13 @@ def test_scan_errors_fail_closed_with_exit_3(tmp_path, capsys, make_fake):
     assert main(args) == 3
     assert "--allow-errors" in capsys.readouterr().err
     assert main(args + ["--allow-errors"]) == 0
+
+
+def test_scan_warns_on_short_credential(tmp_path, capsys, make_fake, monkeypatch):
+    monkeypatch.setenv("RL_SHORT_KEY", "k1")
+    cfg = _write_cfg(tmp_path, make_fake("hardened"))
+    raw = yaml.safe_load(open(cfg, encoding="utf-8"))
+    raw["target"]["api_key_env"] = "RL_SHORT_KEY"
+    open(cfg, "w", encoding="utf-8").write(yaml.safe_dump(raw))
+    main(["scan", "-c", cfg, "--out", str(tmp_path / "r"), "--format", "json", "--owasp", "LLM01"])
+    assert capsys.readouterr().err.count("credential shorter than 4 chars; redaction may over-mask") == 1
