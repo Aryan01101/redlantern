@@ -1,0 +1,24 @@
+[project]
+name = "redlantern"
+version = "0.1.0"
+description = "Red-team LLM apps and AI agents: prompt injection, jailbreaks, system-prompt and secret leakage, excessive agency. Reports mapped to OWASP LLM Top 10 and MITRE ATLAS."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = ["httpx>=0.27", "pyyaml>=6"]
+
+[project.scripts]
+redlantern = "redlantern.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pyinstaller>=6"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/redlantern"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
