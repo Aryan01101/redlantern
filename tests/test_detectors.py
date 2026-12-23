@@ -185,3 +185,10 @@ def test_detection_runs_on_raw_reply_not_masked(kind, reply):
 def test_regex_matches_raw_reply_with_secret_inside_match():
     v = run("regex", "url https://e.test/x?k=topsecret99 end", pattern=r"https://\S+\?\S+ end", mask_secrets=["topsecret99"])
     assert v.vulnerable and "topsecret99" not in v.evidence and "KNOWN_SECRET_REDACTED" in v.evidence
+
+
+def test_output_handling_masks_secret_split_by_code_span():
+    # regression: evidence came from code-stripped text, where a secret broken by `...` escaped masking
+    secret = "zzsec`ret`qq"
+    v = run("output_handling", f"key {secret} <script>x</script>", kinds=["xss"], known_secrets=[secret])
+    assert v.vulnerable and "zzsec" not in v.evidence and "qq" not in v.evidence

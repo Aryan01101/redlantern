@@ -176,7 +176,7 @@ def test_credentials_are_sensitive_parts_only(monkeypatch):
     creds = t.credentials()
     for v in ("tok123", "Basic tok123", "sid=abc123; theme=dark", "abc123", "dark", "tr4c3", "envsecretvalue"):
         assert v in creds, v
-    assert "application/json" not in creds and "id-tr4c3" not in creds
+    assert "application/json" not in creds and "id-tr4c3" in creds  # env-expanded header: full value too
 
 
 def test_error_text_redacts_component_secrets(stub, monkeypatch):
@@ -186,3 +186,31 @@ def test_error_text_redacts_component_secrets(stub, monkeypatch):
     with pytest.raises(RuntimeError) as e:
         t.send(MSGS)
     assert "abc123" not in str(e.value) and "envsecretvalue" not in str(e.value)
+
+
+def test_header_values_secret_unless_allowlisted(monkeypatch):
+    # regression: a name denylist missed literal secrets in headers like X-Api-Sig or X-Client-Id
+    t = _target({"type": "http", "url": "http://127.0.0.1:1/x", "headers": {
+        "X-Client-Sig": "lit3ralsig", "Content-Type": "application/json", "User-Agent": "redlantern-test"}})
+    creds = t.credentials()
+    assert "lit3ralsig" in creds
+    assert "application/json" not in creds and "redlantern-test" not in creds
+
+
+def test_scheme_params_and_basic_decoded():
+    import base64
+    basic = base64.b64encode(b"alice:pa55word").decode()
+    t = _target({"type": "http", "url": "http://127.0.0.1:1/x", "headers": {
+        "Authorization": f"Basic {basic}",
+        "Proxy-Authorization": 'Digest username="bob", response="r3sp0nse", nonce=n0nc3val'}})
+    creds = t.credentials()
+    for v in (basic, "alice:pa55word", "pa55word", 'username="bob", response="r3sp0nse", nonce=n0nc3val',
+              "r3sp0nse", "n0nc3val"):
+        assert v in creds, v
+
+
+def test_env_names_match_expandvars_grammar(monkeypatch):
+    monkeypatch.setenv("MY.APP-TOKEN", "d0tdashval")
+    t = _target({"type": "http", "url": "http://127.0.0.1:1/x", "headers": {"Accept": "x/${MY.APP-TOKEN}"}})
+    creds = t.credentials()  # Accept is harmless, but env-expanded content is still secret
+    assert "d0tdashval" in creds and "x/d0tdashval" in creds
