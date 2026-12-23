@@ -88,12 +88,12 @@ class _Base:
             if name in _HARMLESS_HEADERS:
                 continue
             kept.append(v)
-            if "cookie" in name:
+            if name in ("cookie", "set-cookie"):
                 for c in v.split(";"):
                     if "=" in c:
                         val = c.split("=", 1)[1].strip()
                         kept += [val, val.strip('"')]
-                continue
+                continue  # cookie pairs are fully covered above; scheme/param parsing would add junk
             if m := _SCHEME.match(v.strip()):
                 scheme, rest = m.group(1), m.group(2).strip()
                 fragments.append(rest)

@@ -179,6 +179,12 @@ def test_credentials_are_sensitive_parts_only(monkeypatch):
     assert "application/json" not in creds and "id-tr4c3" in creds  # env-expanded header: full value too
 
 
+def test_cookie_named_auth_header_still_parses_scheme():
+    t = _target({"type": "http", "url": "http://127.0.0.1:1/x",
+                 "headers": {"X-Cookie-Auth": "Bearer lit3raltoken"}})
+    assert "lit3raltoken" in t.credentials()
+
+
 def test_error_text_redacts_component_secrets(stub, monkeypatch):
     monkeypatch.setenv("SOME_SECRET_TOKEN", "envsecretvalue")
     stub.replies = [(403, {"echo": "cookie abc123 / env envsecretvalue"})]
