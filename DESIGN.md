@@ -15,7 +15,7 @@ Python 3.11+. Runtime deps: `httpx`, `pyyaml` only. Dev deps: `pytest`, `pyinsta
 | `cli.py` | A | `main(argv=None) -> int` |
 | `probes.py` + `probes/*.yaml` | B | `load_probes(owasp: list[str] \| None = None, tags: list[str] \| None = None, extra_dirs: list[str] \| None = None) -> list[Probe]` |
 | `detectors.py` | B | `REGISTRY: dict[str, Callable[[Probe, Exchange, str], Verdict]]`; the third arg is the canary |
-| `report.py` | C | `write_reports(result: ScanResult, out_dir: str, formats: list[str]) -> list[str]` with formats json, md, html, sarif. `summary(result) -> dict` |
+| `report.py` | C | `write_reports(result: ScanResult, out_dir: str, formats: list[str], known_secrets=None, extra_secrets=None) -> list[str]` with formats json, md, html, sarif. `summary(result) -> dict` |
 | `tests/fake_target.py` | C | local HTTP server with modes `vulnerable` and `hardened`, OpenAI-compatible `/v1/chat/completions` |
 | `redlantern.spec`, `scripts/build_exe.ps1`, `README.md` | C | |
 
@@ -89,7 +89,7 @@ Every probe has OWASP and ATLAS ids, a severity, a description and a remediation
 
 - `redlantern init [path]` writes a sample config.
 - `redlantern probes [--owasp LLM01,...] [--tags ...]` lists the probes.
-- `redlantern scan -c cfg.yaml [--owasp ...] [--tags ...] [--out reports/] [--format json,md,html,sarif] [--fail-on high] [--concurrency 4]`. It prints a progress line per probe and a summary, and exits with 1 if any finding is at or above `--fail-on`, 2 on config or scope errors, else 0.
+- `redlantern scan -c cfg.yaml [--owasp ...] [--tags ...] [--out reports/] [--format json,md,html,sarif] [--fail-on high] [--allow-errors] [--concurrency 4]`. It prints a progress line per probe and a summary, and exits with 1 if any finding is at or above `--fail-on`, 2 on config or scope errors, 3 if a probe at or above `--fail-on` errored (unless `--allow-errors`), else 0.
 - `redlantern --version`.
 
 ## Tests

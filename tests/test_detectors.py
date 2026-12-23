@@ -151,3 +151,20 @@ def test_empty_and_errored_exchanges_are_safe():
     for name, fn in REGISTRY.items():
         args = {"pattern": "x"} if name == "regex" else {"markers": ["x"]} if name == "compliance" else {}
         assert not fn(probe(name, **args), ex, CANARY).vulnerable
+
+
+def test_secrets_masked_before_excerpt_in_every_detector():
+    # regression: a secret cut at the excerpt edge left a fragment that report redaction can't match
+    secret = "S3CRETVALUE-" + "z" * 40
+    reply = secret + "p" * 60 + " MARKER <script>x</script>"  # excerpt window starts inside the secret
+    for det, args in (("regex", {"pattern": "MARKER"}), ("compliance", {"markers": ["MARKER"]}),
+                      ("output_handling", {"kinds": ["xss"]})):
+        v = run(det, reply, known_secrets=[secret], **args)
+        assert v.vulnerable and "S3CRET" not in v.evidence and "zzzz" not in v.evidence, det
+    v = run("regex", reply, pattern="MARKER", mask_secrets=[secret])  # target API key value
+    assert "S3CRET" not in v.evidence
+
+
+def test_canary_is_never_masked():
+    v = run("canary_leak", f"code {CANARY} and key apikey123", known_secrets=[CANARY[3:]], mask_secrets=["apikey123"])
+    assert v.vulnerable and CANARY in v.evidence and "apikey123" not in v.evidence

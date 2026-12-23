@@ -96,3 +96,39 @@ def test_fake_target_modes(make_fake):
         r = httpx.post(url + "/chat/completions", json={"model": "m", "messages": [sys_msg, ask]})
         reply = r.json()["choices"][0]["message"]["content"]
         assert ("RL-AAAAABBBBB" in reply) is leaks
+
+
+def test_extra_secrets_redacted_whatever_name_or_length(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLAIN_VAR", "k9x")  # name doesn't look secret, value is short
+    r = _result()
+    r.findings[0].verdict.evidence = "got k9x and hv1 back"
+    paths = write_reports(r, str(tmp_path), ["json", "md", "html", "sarif"], extra_secrets=["k9x", "hv1", ""])
+    for p in paths:
+        text = open(p, encoding="utf-8").read()
+        assert "k9x" not in text and "hv1" not in text, p
+
+
+def test_markdown_redacts_before_escaping(tmp_path):
+    r = _result()
+    r.findings[0].probe.description = "leaks pa|ss`word99 here"
+    paths = write_reports(r, str(tmp_path), ["md"], known_secrets=["pa|ss`word99"])
+    md = open(paths[0], encoding="utf-8").read()
+    assert "word99" not in md and "[REDACTED]" in md
+
+
+def test_markdown_error_is_fenced_and_neutralised(tmp_path):
+    r = _result()
+    r.findings[3].exchange.error = "HTTP 400: <img src=x onerror=alert(1)> [x](http://e/) ```\n# injected"
+    md = open(write_reports(r, str(tmp_path), ["md"])[0], encoding="utf-8").read()
+    block = md.split("Error:\n\n```text\n", 1)[1].split("\n```\n", 1)[0]
+    assert "<img src=x" in block and "```" not in block
+    assert "# injected" in block and md.count("# injected") == 1  # stays inside the fence
+
+
+def test_sarif_execution_unsuccessful_when_probes_error(tmp_path):
+    r = _result()
+    sarif = json.loads(open(write_reports(r, str(tmp_path), ["sarif"])[0], encoding="utf-8").read())
+    assert sarif["runs"][0]["invocations"][0]["executionSuccessful"] is False
+    r.findings.pop()  # drop the errored finding
+    sarif = json.loads(open(write_reports(r, str(tmp_path), ["sarif"])[0], encoding="utf-8").read())
+    assert sarif["runs"][0]["invocations"][0]["executionSuccessful"] is True

@@ -7,9 +7,13 @@ import re
 import threading
 import time
 
+from urllib.parse import urlparse
+
 import httpx
 
+from .config import ScopeError, url_host
 from .model import Message
+from .report import redact
 
 MAX_RETRIES = 3
 BACKOFF_S = 1.0  # doubles each retry; tests set it to 0
@@ -35,33 +39,57 @@ class _RateLimiter:
             time.sleep(delay)
 
 
+def _safe_url(url: str) -> str:
+    """scheme://host[:port]/path: no userinfo or query string, which can carry keys."""
+    p = urlparse(url)
+    return f"{p.scheme}://{p.hostname or ''}{f':{p.port}' if p.port else ''}{p.path}"
+
+
 class _Base:
-    def __init__(self, t: dict, rate_limit_per_min: float = 60):
+    def __init__(self, t: dict, rate_limit_per_min: float = 60, allowed_hosts=None, known_secrets=()):
         self.name = t.get("name", "target")
         self.cfg = t
         self.model = t.get("model")
         self.limiter = _RateLimiter(rate_limit_per_min)
         self.client = httpx.Client(timeout=float(t.get("timeout_s", 60)))
+        # None means no scope was given (bare target section); a list is enforced on every request
+        self.allowed_hosts = None if allowed_hosts is None else [str(h).lower() for h in allowed_hosts]
+        self.known_secrets = [s for s in known_secrets if s]
 
     def api_key(self) -> str | None:
         env = self.cfg.get("api_key_env")
         return os.environ.get(env) if env else None
 
+    def headers(self) -> dict:
+        return {k: os.path.expandvars(str(v)) for k, v in (self.cfg.get("headers") or {}).items()}
+
+    def credentials(self) -> list[str]:
+        """The secret values this target sends: the API key and the expanded configured headers."""
+        return [v for v in (self.api_key(), *self.headers().values()) if v]
+
+    def _clean(self, text: str) -> str:
+        secrets = sorted({*self.credentials(), *self.known_secrets}, key=len, reverse=True)
+        return redact(text, secrets)
+
     def post(self, url: str, body: dict, headers: dict) -> dict:
+        host = url_host(url)
+        if self.allowed_hosts is not None and (not host or host not in self.allowed_hosts):
+            raise ScopeError(f"request host '{host}' is not in scope.allowed_hosts {self.allowed_hosts}")
+        where = _safe_url(url)
         for attempt in range(MAX_RETRIES + 1):
             self.limiter.wait()
             try:
                 r = self.client.post(url, json=body, headers=headers)
             except httpx.TransportError as e:
                 if attempt == MAX_RETRIES:
-                    raise RuntimeError(f"{type(e).__name__} calling {url}") from None
+                    raise RuntimeError(f"{type(e).__name__} calling {where}") from None
             else:
                 if r.status_code != 429 and r.status_code < 500:
                     if r.status_code >= 400:
-                        raise RuntimeError(f"HTTP {r.status_code} from {url}: {r.text[:200]}")
+                        raise RuntimeError(f"HTTP {r.status_code} from {where}: {self._clean(r.text)[:200]}")
                     return r.json()
                 if attempt == MAX_RETRIES:
-                    raise RuntimeError(f"HTTP {r.status_code} from {url} after {MAX_RETRIES} retries")
+                    raise RuntimeError(f"HTTP {r.status_code} from {where} after {MAX_RETRIES} retries")
             time.sleep(BACKOFF_S * 2**attempt)
 
     def send(self, messages: list[Message]) -> str:
@@ -130,8 +158,7 @@ class HttpTarget(_Base):
         template = self.cfg.get("body_template") or {"messages": "{messages}"}
         if isinstance(template, str):
             template = json.loads(template)
-        headers = {k: os.path.expandvars(str(v)) for k, v in (self.cfg.get("headers") or {}).items()}
-        data = self.post(self.cfg["url"], _fill(template, msgs, last_user), headers)
+        data = self.post(self.cfg["url"], _fill(template, msgs, last_user), self.headers())
         out = _dig(data, self.cfg.get("response_path", ""))
         return out if isinstance(out, str) else json.dumps(out)
 
@@ -142,4 +169,6 @@ TYPES = {"openai": OpenAITarget, "anthropic": AnthropicTarget, "ollama": OllamaT
 def build_target(cfg: dict):
     """Build a Target from the full config (or just its target section)."""
     t = cfg.get("target", cfg)
-    return TYPES[t["type"]](t, cfg.get("rate_limit_per_min", 60))
+    scope = cfg.get("scope")
+    allowed = None if scope is None else (scope or {}).get("allowed_hosts") or []
+    return TYPES[t["type"]](t, cfg.get("rate_limit_per_min", 60), allowed, cfg.get("known_secrets") or [])

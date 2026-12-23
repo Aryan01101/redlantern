@@ -64,3 +64,14 @@ def test_scan_end_to_end(tmp_path, capsys, make_fake, mode, code):
     out = capsys.readouterr().out
     assert "OWASP" in out and "total" in out and "[  1/" in out
     assert any(out_dir.iterdir())
+
+
+def test_scan_errors_fail_closed_with_exit_3(tmp_path, capsys, make_fake):
+    cfg = _write_cfg(tmp_path, make_fake("hardened"))
+    raw = yaml.safe_load(open(cfg, encoding="utf-8"))
+    raw["target"]["type"] = "ollama"  # fake only serves /chat/completions: /api/chat gets 404, every probe errors
+    open(cfg, "w", encoding="utf-8").write(yaml.safe_dump(raw))
+    args = ["scan", "-c", cfg, "--out", str(tmp_path / "r"), "--format", "json", "--owasp", "LLM01", "--fail-on", "info"]
+    assert main(args) == 3
+    assert "--allow-errors" in capsys.readouterr().err
+    assert main(args + ["--allow-errors"]) == 0

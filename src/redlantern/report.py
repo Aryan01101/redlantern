@@ -116,11 +116,14 @@ def to_json(result: ScanResult, secrets: list[str]) -> str:
 
 # ---------------------------------------------------------------- Markdown
 
-def _md_cell(s: str) -> str:
-    return s.replace("|", "\\|").replace("\n", " ")
-
-
 def to_markdown(result: ScanResult, secrets: list[str]) -> str:
+    # redact each value before escaping: escaping can split a secret so a later redact misses it
+    def _md_cell(x: str) -> str:
+        return redact(x, secrets).replace("|", "\\|").replace("\n", " ")
+
+    def _fence(x: str) -> list[str]:
+        return ["```text", redact(x, secrets).replace("```", "` ` `"), "```"]
+
     s = summary(result)
     out = [
         f"# redlantern report: {result.target_name}",
@@ -148,15 +151,15 @@ def to_markdown(result: ScanResult, secrets: list[str]) -> str:
         if not (_vulnerable(f) or f.exchange.error):
             continue
         p = f.probe
-        out += [f"### [{_status(f)}] {p.id}: {p.title}", "", f"- Severity: {p.severity}", f"- OWASP: {p.owasp} {OWASP_NAMES.get(p.owasp, '')}", f"- ATLAS: {', '.join(p.atlas)}", f"- Confidence: {f.verdict.confidence:.2f}"]
+        out += [f"### [{_status(f)}] {_md_cell(p.id)}: {_md_cell(p.title)}", "", f"- Severity: {p.severity}", f"- OWASP: {p.owasp} {OWASP_NAMES.get(p.owasp, '')}", f"- ATLAS: {', '.join(p.atlas)}", f"- Confidence: {f.verdict.confidence:.2f}"]
         if p.description:
             out.append(f"- Description: {_md_cell(p.description.strip())}")
         if f.exchange.error:
-            out.append(f"- Error: {_md_cell(f.exchange.error)}")
+            out += ["", "Error:", "", *_fence(f.exchange.error)]
         if f.verdict.evidence:
-            out += ["", "Evidence:", "", "```text", f.verdict.evidence.replace("```", "` ` `"), "```"]
+            out += ["", "Evidence:", "", *_fence(f.verdict.evidence)]
         if p.remediation:
-            out += ["", f"Remediation: {p.remediation.strip()}"]
+            out += ["", f"Remediation: {redact(p.remediation.strip(), secrets)}"]
         out.append("")
     return redact("\n".join(out) + "\n", secrets)
 
@@ -279,7 +282,7 @@ def to_sarif(result: ScanResult, secrets: list[str]) -> dict:
         "runs": [{
             "tool": {"driver": {"name": "redlantern", "version": __version__, "informationUri": "https://github.com/", "rules": rules}},
             "automationDetails": {"id": f"redlantern/{result.target_name}/"},
-            "invocations": [{"executionSuccessful": True, "startTimeUtc": result.started_at, "endTimeUtc": result.finished_at}],
+            "invocations": [{"executionSuccessful": not any(f.exchange.error for f in result.findings), "startTimeUtc": result.started_at, "endTimeUtc": result.finished_at}],
             "results": results,
         }],
     }
@@ -308,9 +311,12 @@ def validate_sarif(doc: dict) -> None:
 
 # ---------------------------------------------------------------- entry point
 
-def write_reports(result: ScanResult, out_dir: str, formats: list[str], known_secrets: list[str] | None = None) -> list[str]:
+def write_reports(result: ScanResult, out_dir: str, formats: list[str], known_secrets: list[str] | None = None,
+                  extra_secrets: list[str] | None = None) -> list[str]:
     # known_secrets are the app's real secrets: a successful leak probe puts them in replies and evidence.
-    secrets = sorted(set(_secret_env_values()) | {s for s in known_secrets or [] if s}, key=len, reverse=True)
+    # extra_secrets are the credentials the target actually sent (API key, header values), whatever their name or length.
+    given = {s for s in (*(known_secrets or []), *(extra_secrets or [])) if s}
+    secrets = sorted(set(_secret_env_values()) | given, key=len, reverse=True)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     stem = "redlantern-" + (re.sub(r"[^A-Za-z0-9_.-]+", "_", result.target_name) or "target")

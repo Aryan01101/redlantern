@@ -56,3 +56,19 @@ def test_scope_http_target_uses_url():
     cfg = validate({"target": {"type": "http", "url": "http://LocalHost:9/chat"},
                     "scope": {"authorized": True, "allowed_hosts": ["localhost"]}})
     check_scope(cfg)
+
+
+@pytest.mark.parametrize("target", [
+    {"type": "http", "url": "http://localhost:9/chat", "base_url": "http://evil.example/v1"},
+    {"type": "openai", "base_url": "http://localhost:9/v1", "model": "m", "url": "http://evil.example/"},
+])
+def test_field_the_type_does_not_use_is_rejected(target):
+    # regression: target_host read `url or base_url`, so scope could check a field the target never calls
+    with pytest.raises(ConfigError, match="not used by type"):
+        validate({"target": target})
+
+
+def test_scope_checks_base_url_for_non_http():
+    cfg = _cfg(scope={"authorized": True, "allowed_hosts": ["127.0.0.1"]})
+    cfg["target"]["url"] = "http://localhost/"  # bypasses validate; must still be ignored
+    check_scope(cfg)

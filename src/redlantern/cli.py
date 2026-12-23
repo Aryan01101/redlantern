@@ -81,12 +81,21 @@ def cmd_scan(args) -> int:
     print()
     print(summary_table(result))
     formats = _csv(args.format) or ["json", "md", "html", "sarif"]
-    for path in write_reports(result, args.out, formats, known_secrets=cfg.get("known_secrets")):
+    for path in write_reports(result, args.out, formats, known_secrets=cfg.get("known_secrets"),
+                              extra_secrets=target.credentials()):
         print(f"report: {path}")
     threshold = SEVERITIES.index(args.fail_on)
-    hits = [f for f in result.findings if f.verdict.vulnerable and SEVERITIES.index(f.probe.severity) >= threshold]
+    gated = [f for f in result.findings if SEVERITIES.index(f.probe.severity) >= threshold]
+    hits = [f for f in gated if f.verdict.vulnerable and not f.exchange.error]
+    errored = [f for f in gated if f.exchange.error]
     print(f"{len(hits)} finding(s) at or above {args.fail_on}")
-    return 1 if hits else 0
+    if hits:
+        return 1
+    if errored and not args.allow_errors:
+        # fail closed: an errored probe proved nothing, so a clean exit would be a false pass
+        print(f"{len(errored)} probe(s) at or above {args.fail_on} errored (use --allow-errors to ignore)", file=sys.stderr)
+        return 3
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -111,6 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", default="reports")
     s.add_argument("--format", default="json,md,html,sarif")
     s.add_argument("--fail-on", default="high", choices=SEVERITIES)
+    s.add_argument("--allow-errors", action="store_true", help="exit 0 even if probes at or above --fail-on errored")
     s.add_argument("--concurrency", type=int, default=4)
     s.set_defaults(func=cmd_scan)
     return p

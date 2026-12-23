@@ -66,9 +66,10 @@ powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1   # produces dist
 | `--out` | `reports` | Output folder. |
 | `--format` | `json,md,html,sarif` | Report formats to write. |
 | `--fail-on` | `high` | `info`, `low`, `medium`, `high` or `critical`. Exits with 1 if any vulnerable finding is at or above this severity. |
+| `--allow-errors` | off | Exit 0 instead of 3 when probes at or above `--fail-on` errored and nothing was vulnerable. |
 | `--concurrency` | `4` | Probes to run in parallel. |
 
-Exit codes: `0` means no finding reached `--fail-on`. `1` means at least one did. `2` means a config or scope error.
+Exit codes: `0` means no finding reached `--fail-on` and every probe at or above it ran. `1` means at least one finding reached it. `2` means a config or scope error. `3` means no finding reached it but at least one probe at or above it errored (timeout, HTTP error, out-of-scope request), so the scan proved nothing for those probes; pass `--allow-errors` to get `0` instead. When any probe errored, the SARIF report sets `invocations[0].executionSuccessful` to `false`.
 
 ## Config reference
 

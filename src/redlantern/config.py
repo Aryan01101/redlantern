@@ -57,6 +57,9 @@ def validate(cfg) -> dict:
     for key in need:
         if not t.get(key):
             raise ConfigError(f"target.{key} is required for type {t['type']}")
+    unused = "base_url" if t["type"] == "http" else "url"
+    if unused in t:  # the scope guard must check the same field the target calls
+        raise ConfigError(f"target.{unused} is not used by type {t['type']}; remove it")
     if "api_key" in t:
         raise ConfigError("put the key in an env var and set target.api_key_env, not target.api_key")
     t.setdefault("name", t.get("model") or "target")
@@ -71,9 +74,13 @@ def validate(cfg) -> dict:
     return cfg
 
 
+def url_host(url: str) -> str:
+    return (urlparse(url or "").hostname or "").lower()
+
+
 def target_host(cfg: dict) -> str:
     t = cfg["target"]
-    return (urlparse(t.get("url") or t.get("base_url") or "").hostname or "").lower()
+    return url_host(t.get("url") if t.get("type") == "http" else t.get("base_url"))
 
 
 def check_scope(cfg: dict) -> None:

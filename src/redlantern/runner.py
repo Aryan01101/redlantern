@@ -42,8 +42,11 @@ def run_probe(target, probe, cfg: dict, canary: str, registry) -> Finding:
     verdict = Verdict(False, 0.0, "")
     if ex.error is None:
         # known_secrets go only to the detector copy, so reports never carry them
+        # mask_secrets (API key, header values) are masked in evidence but don't count as leaks
+        creds = getattr(target, "credentials", list)()
         judged = dataclasses.replace(
-            probe, detector_args={**probe.detector_args, "known_secrets": list(cfg.get("known_secrets") or [])}
+            probe, detector_args={**probe.detector_args, "known_secrets": list(cfg.get("known_secrets") or []),
+                                  "mask_secrets": creds}
         )
         try:
             verdict = registry[probe.detector](judged, ex, canary)

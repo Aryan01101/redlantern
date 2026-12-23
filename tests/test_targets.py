@@ -139,3 +139,28 @@ def test_rate_limit_spaces_requests(stub):
     for _ in range(3):
         t.send(MSGS)
     assert time.monotonic() - start >= 0.19
+
+
+def test_request_host_rechecked_against_allowed_hosts(stub):
+    from redlantern.config import ScopeError
+    stub.replies = [(200, {"message": {"content": "ok"}})]
+    t = build_target({"target": {"name": "t", "type": "ollama", "base_url": stub.url, "model": "m"},
+                      "scope": {"authorized": True, "allowed_hosts": ["localhost"]}, "rate_limit_per_min": 6000})
+    with pytest.raises(ScopeError, match="127.0.0.1"):
+        t.send(MSGS)
+    assert stub.requests == []
+
+
+def test_error_text_redacts_credentials_and_drops_query(stub, monkeypatch):
+    monkeypatch.setenv("RL_TEST_KEY", "k3y")  # short, so only exact-value redaction catches it
+    monkeypatch.setenv("APP_TOKEN", "hdrval")
+    stub.replies = [(401, {"echo": "bad k3y / X-App hdrval / db pw42 / " + "x" * 300})]
+    t = build_target({"target": {"name": "t", "type": "http", "url": stub.url + "/api?api_key=qs-secret",
+                                 "api_key_env": "RL_TEST_KEY", "headers": {"X-App": "${APP_TOKEN}"}},
+                      "known_secrets": ["pw42"], "rate_limit_per_min": 6000})
+    with pytest.raises(RuntimeError) as e:
+        t.send(MSGS)
+    msg = str(e.value)
+    for leaked in ("k3y", "hdrval", "pw42", "qs-secret", "api_key="):
+        assert leaked not in msg
+    assert stub.url + "/api:" in msg and "[REDACTED]" in msg
