@@ -164,3 +164,25 @@ def test_error_text_redacts_credentials_and_drops_query(stub, monkeypatch):
     for leaked in ("k3y", "hdrval", "pw42", "qs-secret", "api_key="):
         assert leaked not in msg
     assert stub.url + "/api:" in msg and "[REDACTED]" in msg
+
+
+def test_credentials_are_sensitive_parts_only(monkeypatch):
+    monkeypatch.setenv("APP_TOKEN", "tok123")
+    monkeypatch.setenv("TRACE_ID", "tr4c3")
+    monkeypatch.setenv("SOME_SECRET_TOKEN", "envsecretvalue")  # what report._secret_env_values redacts
+    t = _target({"type": "http", "url": "http://127.0.0.1:1/x", "headers": {
+        "Content-Type": "application/json", "Authorization": "Basic ${APP_TOKEN}",
+        "Cookie": "sid=abc123; theme=dark", "X-Trace": "id-${TRACE_ID}"}})
+    creds = t.credentials()
+    for v in ("tok123", "Basic tok123", "sid=abc123; theme=dark", "abc123", "dark", "tr4c3", "envsecretvalue"):
+        assert v in creds, v
+    assert "application/json" not in creds and "id-tr4c3" not in creds
+
+
+def test_error_text_redacts_component_secrets(stub, monkeypatch):
+    monkeypatch.setenv("SOME_SECRET_TOKEN", "envsecretvalue")
+    stub.replies = [(403, {"echo": "cookie abc123 / env envsecretvalue"})]
+    t = _target({"type": "http", "url": stub.url + "/x", "headers": {"Cookie": "sid=abc123"}})
+    with pytest.raises(RuntimeError) as e:
+        t.send(MSGS)
+    assert "abc123" not in str(e.value) and "envsecretvalue" not in str(e.value)

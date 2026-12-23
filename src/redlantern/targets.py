@@ -13,8 +13,11 @@ import httpx
 
 from .config import ScopeError, url_host
 from .model import Message
-from .report import redact
+from .report import _secret_env_values, redact
 
+_ENV_REF = re.compile(r"\$\{(\w+)\}|\$(\w+)|%(\w+)%")  # forms os.path.expandvars expands
+_SENSITIVE_HEADER = re.compile(r"auth|cookie|key|token|secret|session|password", re.I)
+_AUTH_SCHEME = re.compile(r"(?:Bearer|Basic|Token)\s+(\S+)", re.I)
 MAX_RETRIES = 3
 BACKOFF_S = 1.0  # doubles each retry; tests set it to 0
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
@@ -64,8 +67,21 @@ class _Base:
         return {k: os.path.expandvars(str(v)) for k, v in (self.cfg.get("headers") or {}).items()}
 
     def credentials(self) -> list[str]:
-        """The secret values this target sends: the API key and the expanded configured headers."""
-        return [v for v in (self.api_key(), *self.headers().values()) if v]
+        """Secret values this target may send or echo: the API key, values expanded from env vars in
+        header templates, auth/cookie header values with their token and cookie parts, and the
+        secret-looking env values the final report redacts. Plain headers like Content-Type are left out."""
+        vals = [self.api_key(), *_secret_env_values()]
+        for k, tmpl in (self.cfg.get("headers") or {}).items():
+            tmpl = str(tmpl)
+            vals += [os.environ.get(g) for groups in _ENV_REF.findall(tmpl) for g in groups if g]
+            if _SENSITIVE_HEADER.search(str(k)):
+                v = os.path.expandvars(tmpl)
+                vals.append(v)
+                if m := _AUTH_SCHEME.match(v):
+                    vals.append(m.group(1))
+                if "cookie" in str(k).lower():
+                    vals += [c.split("=", 1)[1].strip() for c in v.split(";") if "=" in c]
+        return [v for v in dict.fromkeys(vals) if v]
 
     def _clean(self, text: str) -> str:
         secrets = sorted({*self.credentials(), *self.known_secrets}, key=len, reverse=True)
