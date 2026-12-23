@@ -221,4 +221,4 @@ The end-to-end tests run the full pipeline against `tests/fake_target.py`. The v
 
 ## Licence
 
-Apache-2.0.
+Apache License 2.0. Copyright 2026 Aryan Adhikari. You can use, change and build on redlantern, including commercially, as long as you keep the copyright notice and the `NOTICE` file crediting the author. See `LICENSE` and `NOTICE`.
