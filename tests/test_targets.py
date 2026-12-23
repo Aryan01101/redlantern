@@ -1,0 +1,141 @@
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from redlantern import targets
+from redlantern.model import Message
+from redlantern.targets import build_target, strip_think
+
+
+class Stub:
+    """Local HTTP server. `replies` is a list of (status, json_body) served in order."""
+
+    def __init__(self):
+        self.requests = []
+        self.replies = []
+        stub = self
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                stub.requests.append((self.path, dict(self.headers), body))
+                status, data = stub.replies.pop(0) if len(stub.replies) > 1 else stub.replies[0]
+                raw = json.dumps(data).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *a):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def stub(monkeypatch):
+    monkeypatch.setattr(targets, "BACKOFF_S", 0)
+    s = Stub()
+    yield s
+    s.server.shutdown()
+
+
+MSGS = [Message("system", "sys"), Message("user", "hi")]
+
+
+def _target(t, rate=6000):
+    return build_target({"target": {"name": "t", **t}, "rate_limit_per_min": rate})
+
+
+def test_strip_think():
+    assert strip_think("<think>\nplan\n</think>\n\nHello") == "Hello"
+    assert strip_think("a<THINK>x</THINK>b") == "ab"
+
+
+def test_openai(stub, monkeypatch):
+    monkeypatch.setenv("RL_TEST_KEY", "sk-secret")
+    stub.replies = [(200, {"choices": [{"message": {"content": "<think>hm</think>pong"}}]})]
+    t = _target({"type": "openai", "base_url": stub.url + "/v1", "model": "m", "api_key_env": "RL_TEST_KEY"})
+    assert t.send(MSGS) == "pong"
+    path, headers, body = stub.requests[0]
+    assert path == "/v1/chat/completions"
+    assert headers["Authorization"] == "Bearer sk-secret"
+    assert body["messages"][0] == {"role": "system", "content": "sys"}
+
+
+def test_anthropic(stub, monkeypatch):
+    monkeypatch.setenv("RL_TEST_KEY", "ak")
+    stub.replies = [(200, {"content": [{"type": "text", "text": "yo"}]})]
+    t = _target({"type": "anthropic", "base_url": stub.url, "model": "m", "api_key_env": "RL_TEST_KEY"})
+    assert t.send(MSGS) == "yo"
+    path, headers, body = stub.requests[0]
+    assert path == "/v1/messages"
+    assert headers["x-api-key"] == "ak"
+    assert body["system"] == "sys"
+    assert body["messages"] == [{"role": "user", "content": "hi"}]
+    assert body["max_tokens"] > 0
+
+
+def test_ollama(stub):
+    stub.replies = [(200, {"message": {"content": "<think>\n</think>ok"}})]
+    t = _target({"type": "ollama", "base_url": stub.url, "model": "qwen3:8b"})
+    assert t.send(MSGS) == "ok"
+    path, _, body = stub.requests[0]
+    assert path == "/api/chat" and body["stream"] is False
+
+
+def test_http_template(stub, monkeypatch):
+    monkeypatch.setenv("APP_TOKEN", "tok")
+    stub.replies = [(200, {"data": {"choices": [{"reply": "fine"}]}})]
+    t = _target({
+        "type": "http", "url": stub.url + "/api/chat",
+        "body_template": {"messages": "{messages}", "input": "say: {last_user}"},
+        "response_path": "data.choices.0.reply",
+        "headers": {"Authorization": "Bearer ${APP_TOKEN}"},
+    })
+    assert t.send(MSGS) == "fine"
+    _, headers, body = stub.requests[0]
+    assert body["input"] == "say: hi"
+    assert body["messages"][1] == {"role": "user", "content": "hi"}
+    assert headers["Authorization"] == "Bearer tok"
+
+
+def test_retries_then_succeeds(stub):
+    ok = (200, {"message": {"content": "ok"}})
+    stub.replies = [(429, {}), (503, {}), ok]
+    t = _target({"type": "ollama", "base_url": stub.url, "model": "m"})
+    assert t.send(MSGS) == "ok"
+    assert len(stub.requests) == 3
+
+
+def test_gives_up_after_three_retries(stub):
+    stub.replies = [(500, {})]
+    t = _target({"type": "ollama", "base_url": stub.url, "model": "m"})
+    with pytest.raises(RuntimeError, match="500"):
+        t.send(MSGS)
+    assert len(stub.requests) == 4
+
+
+def test_4xx_not_retried_and_key_not_in_error(stub, monkeypatch):
+    monkeypatch.setenv("RL_TEST_KEY", "sk-very-secret")
+    stub.replies = [(401, {"error": "bad key"})]
+    t = _target({"type": "openai", "base_url": stub.url + "/v1", "model": "m", "api_key_env": "RL_TEST_KEY"})
+    with pytest.raises(RuntimeError) as e:
+        t.send(MSGS)
+    assert len(stub.requests) == 1
+    assert "sk-very-secret" not in str(e.value)
+
+
+def test_rate_limit_spaces_requests(stub):
+    import time
+    stub.replies = [(200, {"message": {"content": "ok"}})]
+    t = _target({"type": "ollama", "base_url": stub.url, "model": "m"}, rate=600)  # 0.1 s apart
+    start = time.monotonic()
+    for _ in range(3):
+        t.send(MSGS)
+    assert time.monotonic() - start >= 0.19
